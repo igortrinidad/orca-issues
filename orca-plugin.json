@@ -1,0 +1,49 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "issues",
+  "name": "Issues",
+  "version": "0.1.0",
+  "description": "Lists the markdown issues in the workspace's issues/ folders (Matt Pocock's .scratch/<feature>/issues/ format included), grouped by folder, with their status.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "issues",
+        "title": "Issues",
+        "icon": "flag",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "agent",
+        "title": "Agent",
+        "description": "Agent started by the agent button, such as claude or codex.",
+        "type": "string",
+        "default": "claude"
+      },
+      {
+        "key": "prompt",
+        "title": "Agent prompt",
+        "description": "First message sent to the agent; {path} becomes the issue file.",
+        "type": "string",
+        "multiline": true,
+        "default": "Implement the issue in {path}. Set its Status: line to claimed before starting and to resolved when done."
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "agent:launch" }
+  ]
+}
