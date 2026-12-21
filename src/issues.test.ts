@@ -12,9 +12,9 @@ test('reads Matt Pocock header lines in their common spellings', () => {
     title: 'Login form',
     status: 'ready-for-agent',
     type: 'task',
-    blockedBy: ['01', '02']
+    blockedBy: ['1', '2']
   })
-  assert.equal(parseIssue('issues/x.md', '---\nstatus: Resolved\n---\n').status, 'resolved')
+  assert.equal(parseIssue('issues/x.md', '**Status:** done (not committed); notes').status, 'done')
   assert.deepEqual(parseIssue('issues/04-a.md', 'Blocked by: none').blockedBy, [])
   assert.equal(parseIssue('issues/05-fix_the-bug.md', 'no heading').title, 'fix the bug')
 })
@@ -33,4 +33,13 @@ test('an issue is blocked until every blocker is resolved, and the frontier skip
     ['04', false]
   ])
   assert.equal(frontier(issues)?.number, '01')
+})
+
+test('reads front-matter issues and matches blockers across zero padding', () => {
+  const blocker = parseIssue('issues/0001-a.md', '---\nid: 1\ntitle: First\nlabels: [research]\nstatus: closed   # open | closed\n---\n# Ignored')
+  const issue = parseIssue('issues/0003-c.md', '---\nid: 3\nlabels: [task]\nstatus: open\nblocked_by: [1, 2]\n---\n# Third')
+  assert.deepEqual([blocker.title, blocker.status, blocker.type], ['First', 'closed', 'research'])
+  assert.deepEqual([issue.title, issue.status, issue.type, issue.blockedBy], ['Third', 'open', 'task', ['1', '2']])
+  const [, third] = resolveGroup([blocker, issue, parseIssue('issues/0002-b.md', '---\nstatus: closed\n---')])
+  assert.equal(third.blocked, false)
 })

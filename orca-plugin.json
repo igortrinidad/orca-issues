@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "issues",
   "name": "Issues",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lists the markdown issues in the workspace's issues/ folders (Matt Pocock's .scratch/<feature>/issues/ format included), grouped by folder, with their status.",
   "engines": {
     "orca": ">=1.4.259"

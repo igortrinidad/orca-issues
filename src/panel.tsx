@@ -35,8 +35,10 @@ const STATUS_TONE: Record<string, Tone> = {
   'ready-for-agent': 'accent',
   'ready-for-human': 'accent',
   claimed: 'accent',
+  open: 'accent',
   resolved: 'success',
   done: 'success',
+  closed: 'success',
   wontfix: 'neutral'
 }
 

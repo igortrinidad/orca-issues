@@ -1,6 +1,8 @@
 // Scans the focused workspace for `issues/` folders (Matt Pocock's `.scratch/<feature>/issues/`
 // and any other `issues/`), parses each markdown issue and answers the panel.
+import { execFile } from 'node:child_process'
 import { readdir, readFile, stat } from 'node:fs/promises'
+import process from 'node:process'
 import { join, relative, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { parseIssue, resolveGroup, type IssueGroup } from './issues'
@@ -32,6 +34,44 @@ function toPosix(path: string): string {
   return path.split(sep).join('/')
 }
 
+async function wslDistros(): Promise<string[]> {
+  if (process.platform !== 'win32') {
+    return []
+  }
+  return new Promise((resolve) => {
+    execFile('wsl.exe', ['-l', '-q'], { encoding: 'buffer', timeout: 5000, windowsHide: true }, (error, stdout) => {
+      if (error) {
+        resolve([])
+        return
+      }
+      // wsl.exe writes UTF-16LE.
+      const names = stdout.toString('utf16le').split(/\r?\n/).map((name) => name.replace(/\0/g, '').trim())
+      resolve(names.filter((name) => name && !name.startsWith('docker-desktop')))
+    })
+  })
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  return stat(path).then((info) => info.isDirectory(), () => false)
+}
+
+/**
+ * Where a workspace path lives on this machine. A WSL runtime workspace reports its Linux path
+ * (`/home/...`), which Windows reaches through `\\wsl.localhost\<distro>`.
+ */
+async function localPath(path: string): Promise<string | null> {
+  if (process.platform === 'win32' && path.startsWith('/')) {
+    for (const distro of await wslDistros()) {
+      const unc = `\\\\wsl.localhost\\${distro}${path.replace(/\//g, '\\')}`
+      if (await isDirectory(unc)) {
+        return unc
+      }
+    }
+    return null
+  }
+  return (await isDirectory(path)) ? path : null
+}
+
 async function focusedWorkspace(orca: OrcaWorkerApi): Promise<Workspace | null> {
   const context = await orca.host.call('workspace.readContext', {})
   if (!context?.workspaceId) {
@@ -39,7 +79,17 @@ async function focusedWorkspace(orca: OrcaWorkerApi): Promise<Workspace | null> 
   }
   const { workspaces } = await orca.host.call('workspace.list', {})
   const row = workspaces.find((workspace) => workspace.id === context.workspaceId)
-  return row ? { id: row.id, name: row.name, path: row.path, hostId: row.hostId } : null
+  if (row) {
+    return { id: row.id, name: row.name, path: row.path, hostId: row.hostId }
+  }
+  // Workspaces of a runtime host (such as WSL) are not listed; their raw id is `<repo>::<path>`.
+  const separator = context.workspaceId.indexOf('::')
+  if (separator < 0) {
+    return null
+  }
+  const rawPath = context.workspaceId.slice(separator + 2)
+  const name = rawPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || context.displayName
+  return { id: context.workspaceId, name, path: rawPath, hostId: null }
 }
 
 /** Directories named `issues`, breadth-first, skipping build and dependency folders. */
@@ -95,17 +145,21 @@ async function readGroup(root: string, issuesDir: string, budget: { files: numbe
     }
   }
   const parent = join(issuesDir, '..')
-  let specPath: string | null = null
+  // A map issue (`labels: [map]`, `0000-mapa.md`) is the group's map, not a ticket.
+  const mapIssue = parsed.find((issue) => issue.type === 'map')
+  let specPath = mapIssue?.path ?? null
   for (const candidate of ['spec.md', 'map.md', 'prd.md', 'PRD.md']) {
+    if (specPath) {
+      break
+    }
     if (await stat(join(parent, candidate)).then((s) => s.isFile(), () => false)) {
       specPath = toPosix(relative(root, join(parent, candidate)))
-      break
     }
   }
   return {
     folder: toPosix(relative(root, parent)) || '.',
     specPath,
-    issues: resolveGroup(parsed)
+    issues: resolveGroup(parsed.filter((issue) => issue !== mapIssue))
   }
 }
 
@@ -116,13 +170,14 @@ async function scan(orca: OrcaWorkerApi) {
   }
   const summary = { id: workspace.id, name: workspace.name }
   // The worker always runs on this machine; an SSH or paired host's files are not on its disk.
-  if (workspace.hostId && workspace.hostId !== 'local') {
+  const root = workspace.hostId && workspace.hostId !== 'local' ? null : await localPath(workspace.path)
+  if (!root) {
     return { workspace: summary, groups: [], unsupported: 'remote' as const }
   }
   const budget = { files: MAX_ISSUE_FILES }
   const groups: IssueGroup[] = []
-  for (const dir of await findIssueDirs(workspace.path)) {
-    const group = await readGroup(workspace.path, dir, budget)
+  for (const dir of await findIssueDirs(root)) {
+    const group = await readGroup(root, dir, budget)
     if (group) {
       groups.push(group)
     }

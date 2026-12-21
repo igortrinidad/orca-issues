@@ -31,11 +31,39 @@ export type IssueGroup = {
 }
 
 const HEADER_SCAN_LINES = 30
-const CLOSED_STATUSES = new Set(['resolved', 'wontfix', 'done', 'closed'])
+const CLOSED_STATUSES = new Set(['resolved', 'wontfix', 'done', 'closed', 'completed', 'cancelled'])
 
-function headerValue(lines: string[], key: string): string | null {
-  // Accepts `Status: x`, `**Status:** x`, `- Status: x` and front-matter `status: x`.
-  const pattern = new RegExp(`^[\\s>*_-]*${key}[*_]*\\s*:[*_]*\\s*(.+?)\\s*$`, 'i')
+/** `key: value` pairs of a leading `---` front-matter block, with `# comments` dropped. */
+function frontMatter(lines: string[]): Map<string, string> {
+  const fields = new Map<string, string>()
+  if (lines[0]?.trim() !== '---') {
+    return fields
+  }
+  for (const line of lines.slice(1)) {
+    if (line.trim() === '---') {
+      break
+    }
+    const match = /^([A-Za-z][\w -]*?)\s*:\s*(.*)$/.exec(line)
+    if (match) {
+      const value = match[2].replace(/\s+#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2')
+      fields.set(normalizeKey(match[1]), value)
+    }
+  }
+  return fields
+}
+
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/[\s_-]+/g, '')
+}
+
+/** Front matter first, then a `Status: x` / `**Status:** x` line near the top of the body. */
+function headerValue(lines: string[], fields: Map<string, string>, key: string): string | null {
+  const fromFrontMatter = fields.get(normalizeKey(key))
+  if (fromFrontMatter !== undefined) {
+    return fromFrontMatter || null
+  }
+  const keyPattern = key.replace(/ /g, '[ _-]')
+  const pattern = new RegExp(`^[\\s>*_-]*${keyPattern}[*_]*\\s*:[*_]*\\s*(.+?)\\s*$`, 'i')
   for (const line of lines.slice(0, HEADER_SCAN_LINES)) {
     const match = pattern.exec(line)
     if (match) {
@@ -45,25 +73,41 @@ function headerValue(lines: string[], key: string): string | null {
   return null
 }
 
+/** Leading zeros dropped, so `0001`, `01` and `1` name the same issue. */
+export function issueKey(number: string): string {
+  return String(Number(number))
+}
+
+function listValues(value: string | null): string[] {
+  return (value ?? '')
+    .replace(/^\[|\]$/g, '')
+    .split(',')
+    .map((item) => item.trim().replace(/^(["'])(.*)\1$/, '$2'))
+    .filter(Boolean)
+}
+
 export function parseIssue(path: string, text: string): Omit<Issue, 'blocked'> {
   const lines = text.split(/\r?\n/)
+  const fields = frontMatter(lines)
   const fileName = path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')
-  const number = /^(\d+)/.exec(fileName)?.[1] ?? null
+  const number = /^(\d+)/.exec(fileName)?.[1] ?? fields.get('id')?.match(/^\d+$/)?.[0] ?? null
   const heading = lines.find((line) => /^#\s+\S/.test(line))
   const title =
-    heading?.replace(/^#\s+/, '').trim() ?? fileName.replace(/^\d+[-_ ]*/, '').replace(/[-_]/g, ' ')
-  const status = headerValue(lines, 'status')?.toLowerCase() ?? null
-  const blockedLine = headerValue(lines, 'blocked[ -]by')
+    fields.get('title') ||
+    heading?.replace(/^#\s+/, '').trim() ||
+    fileName.replace(/^\d+[-_ ]*/, '').replace(/[-_]/g, ' ')
+  // `done (not committed); notes` -> `done`: only the leading word is the state.
+  const status = /^[a-z][a-z-]*/.exec(headerValue(lines, fields, 'status')?.toLowerCase() ?? '')?.[0] ?? null
+  const blockedLine = headerValue(lines, fields, 'blocked by')
   const blockedBy =
-    blockedLine && !/^(none|-|n\/a)$/i.test(blockedLine)
-      ? (blockedLine.match(/\d+/g) ?? []).map((n) => n.padStart(2, '0'))
-      : []
+    blockedLine && !/^(none|-|n\/a)\b/i.test(blockedLine) ? (blockedLine.match(/\d+/g) ?? []).map(issueKey) : []
+  const type = headerValue(lines, fields, 'type') ?? listValues(headerValue(lines, fields, 'labels'))[0] ?? null
   return {
     path,
     number,
     title: title || fileName,
     status,
-    type: headerValue(lines, 'type')?.toLowerCase() ?? null,
+    type: type?.toLowerCase() ?? null,
     blockedBy
   }
 }
@@ -75,14 +119,14 @@ export function isOpen(status: string | null): boolean {
 /** Marks blocked issues and sorts by number, then path. */
 export function resolveGroup(parsed: Omit<Issue, 'blocked'>[]): Issue[] {
   const statusByNumber = new Map(
-    parsed.filter((issue) => issue.number).map((issue) => [issue.number!.padStart(2, '0'), issue.status])
+    parsed.filter((issue) => issue.number).map((issue) => [issueKey(issue.number!), issue.status])
   )
   return parsed
     .map((issue) => ({
       ...issue,
       blocked:
         isOpen(issue.status) &&
-        issue.blockedBy.some((n) => statusByNumber.get(n) !== 'resolved')
+        issue.blockedBy.some((n) => !statusByNumber.has(n) || isOpen(statusByNumber.get(n) ?? null))
     }))
     .sort(
       (a, b) =>
